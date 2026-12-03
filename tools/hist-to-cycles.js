@@ -11,10 +11,10 @@
 // Gas is the flow rate (taken as E3m3/d) integrated over the flow period. The history has no plunger sensor, so arrival is "none".
 // Times without an offset are read with --tz (default: as UTC).
 //
-// Also reads wide exports (one row per sample: Time, Casing Press (kPa), Flow Rate (e3m3/d), …). Columns are matched by
+// Also reads wide exports (one row per sample: Time or Date Time, Casing Press (kPa), Flow Rate (e3m3/d), …). Columns are matched by
 // name (units in brackets ignored): flow = "Flow Rate", casing = "Casing…", line = "Line…", tubing = "Tubing…", or the
 // names given with --flow etc. A row where every value is 0 is taken as the RTU being down: a gap, not a shut-in.
-// Dates may be M/D/YYYY h:mm.
+// Dates may be M/D/YYYY h:mm. Report lines above the header row are skipped.
 
 const fs = require('fs');
 const path = require('path');
@@ -47,7 +47,8 @@ function isFlowing() { return (Number(last[T.valve]) > 1) || (Number(last[T.flow
 
 function closeCycle(endTs) {
   // gas: integrate the flow rate up to the close
-  if (flowRateTs !== null) gas += flowRate * (endTs - flowRateTs) / 86400;
+  // the rate in force since the last flow reading, up to the close (readings after the close are not this cycle's)
+  if (flowRateTs !== null && endTs > flowRateTs) gas += flowRate * (endTs - flowRateTs) / 86400;
   const c = {
     closeTs: prevEnd ? prevEnd.endTs : null, openTs, endTs,
     casingOpen: atOpen.casing, lineOpen: atOpen.line, tubingOpen: atOpen.tubing,
@@ -89,9 +90,10 @@ function onReading(ts, tag, v) {
 const userSet = new Set(['valve', 'flow', 'casing', 'line', 'tubing'].filter((k) => process.argv.includes('--' + k)));
 function readFile(f) {
   const text = fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '');
-  const lines = text.split(/\r?\n/);
-  const head = lines[0].split(',').map((h) => h.trim());
-  if (head.length > 3 && /^time/i.test(head[0])) return readWide(lines, head);
+  let lines = text.split(/\r?\n/);
+  // wide export: the header is the first row starting with Time / Date Time (report lines above it are skipped)
+  const hi = lines.slice(0, 20).findIndex((l) => /^(date ?)?time\s*,/i.test(l) && l.split(',').length > 3);
+  if (hi >= 0) { lines = lines.slice(hi); return readWide(lines, lines[0].split(',').map((h) => h.trim())); }
   for (const line of lines) {
     if (!line) continue;
     const i = line.indexOf(','), j = line.indexOf(',', i + 1);
