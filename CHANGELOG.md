@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.2
+- `tools/hist-to-cycles.js` reads wide RTU exports (one row per sample, a column per value) and finds cycles from the flow rate when there is no valve tag. All-zero rows (RTU down) are left as gaps.
+- Advisor: *Cycle timing changed* needs 20 % and 15 min (one 5-minute sample no longer counts as a change), and timing and gas comparisons are skipped while a well barely cycles (its last 10 cycles span over a week).
+
 ## 0.13.1
 - Fix: imported history showed "No cycles in this period" because the Cycles page counted its 7/30/90 days back from today. A well whose data stopped more than a day ago now opens at its last cycle, and the page shows the date range of its data.
 - New **ending** date on the Cycles page: look at any period of a well's history. The Advisor judges the well as of that date, so you can step back and see what it would have said on any day.

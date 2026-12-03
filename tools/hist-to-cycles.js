@@ -10,6 +10,11 @@
 // doesn't end the cycle. Cycles that span a gap in the data longer than --max-gap minutes are dropped.
 // Gas is the flow rate (taken as E3m3/d) integrated over the flow period. The history has no plunger sensor, so arrival is "none".
 // Times without an offset are read with --tz (default: as UTC).
+//
+// Also reads wide exports (one row per sample: Time, Casing Press (kPa), Flow Rate (e3m3/d), …). Columns are matched by
+// name (units in brackets ignored): flow = "Flow Rate", casing = "Casing…", line = "Line…", tubing = "Tubing…", or the
+// names given with --flow etc. A row where every value is 0 is taken as the RTU being down: a gap, not a shut-in.
+// Dates may be M/D/YYYY h:mm.
 
 const fs = require('fs');
 const path = require('path');
@@ -17,6 +22,7 @@ const path = require('path');
 const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf('--' + k); if (i < 0) return d; const v = args[i + 1]; args.splice(i, 2); return v; };
 const well = opt('well'), out = opt('out'), tz = opt('tz', 'Z');
+const flowOn = Number(opt('flow-on', 0.2));
 const T = { valve: opt('valve', 'BPCV'), flow: opt('flow', 'FlowCurrent'), casing: opt('casing', 'Casing'), line: opt('line', 'Line'), tubing: opt('tubing', 'Tubing') };
 const minShut = Number(opt('min-shut', 5)) * 60, maxGap = Number(opt('max-gap', 60)) * 60, minFlow = Number(opt('min-flow', 1)) * 60;
 if (!well || !args.length) { console.error('usage: node tools/hist-to-cycles.js <folder or files…> --well "<name>" [--out cycles.csv] [--tz -07:00]'); process.exit(1); }
@@ -25,7 +31,10 @@ let files = [];
 for (const a of args) { const st = fs.statSync(a); if (st.isDirectory()) files.push(...fs.readdirSync(a).filter((f) => /\.csv$/i.test(f)).map((f) => path.join(a, f))); else files.push(a); }
 files.sort();
 
-const toTs = (s) => { s = s.trim(); if (!/[zZ]|[+-]\d\d:?\d\d$/.test(s)) s += tz; return Date.parse(s) / 1000; };
+const toTs = (s) => {
+  s = s.trim();
+  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(s);   // M/D/YYYY h:mm[:ss]
+  if (us) s = `${us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}T${us[4].padStart(2, '0')}:${us[5]}:${us[6] || '00'}`; if (!/[zZ]|[+-]\d\d:?\d\d$/.test(s)) s += tz; return Date.parse(s) / 1000; };
 
 // Running state
 const last = {};                 // tag -> last value
@@ -34,7 +43,7 @@ let gas = 0, flowRate = 0, flowRateTs = null, lineMax = -Infinity, atOpen = null
 const cycles = [];
 let rows = 0, outOfOrder = 0, blips = 0;
 
-function isFlowing() { return (Number(last[T.valve]) > 1) || (Number(last[T.flow]) > 0.2); }
+function isFlowing() { return (Number(last[T.valve]) > 1) || (Number(last[T.flow]) > flowOn); }
 
 function closeCycle(endTs) {
   // gas: integrate the flow rate up to the close
@@ -77,9 +86,13 @@ function onReading(ts, tag, v) {
   }
 }
 
+const userSet = new Set(['valve', 'flow', 'casing', 'line', 'tubing'].filter((k) => process.argv.includes('--' + k)));
 function readFile(f) {
-  const text = fs.readFileSync(f, 'utf8');
-  for (const line of text.split('\n')) {
+  const text = fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '');
+  const lines = text.split(/\r?\n/);
+  const head = lines[0].split(',').map((h) => h.trim());
+  if (head.length > 3 && /^time/i.test(head[0])) return readWide(lines, head);
+  for (const line of lines) {
     if (!line) continue;
     const i = line.indexOf(','), j = line.indexOf(',', i + 1);
     if (i < 0 || j < 0) continue;
@@ -89,6 +102,30 @@ function readFile(f) {
     onReading(ts, line.slice(i + 1, j).trim(), v);
   }
 }
+
+function readWide(lines, head) {
+  const names = head.map((h) => h.replace(/\s*\([^)]*\)\s*$/, '').trim());
+  const find = (re) => names.find((n) => re.test(n));
+  // map this export's columns onto the converter's tags, unless named on the command line
+  const auto = { flow: find(/^flow ?rate/i), casing: find(/^casing/i), line: find(/^line/i), tubing: find(/^tubing/i), valve: find(/valve|bpcv/i) };
+  for (const [k, v] of Object.entries(auto)) if (!userSet.has(k) && v) T[k] = v;
+  if (!userSet.has('valve') && !auto.valve) T.valve = '\u0000none';
+  if (!names.includes(T.flow) && !names.includes(T.valve)) { console.error(`No flow or valve column found. Columns: ${names.join(', ')}`); process.exit(1); }
+  for (const line of lines.slice(1)) {
+    if (!line) continue;
+    const c = line.split(',');
+    const ts = toTs(c[0]);
+    if (!Number.isFinite(ts)) continue;
+    const vals = c.slice(1).map(Number);
+    if (vals.every((x) => x === 0)) { downRows++; continue; }   // RTU down: leave a gap
+    if (lastTs !== null && ts === lastTs) continue;             // repeated timestamp
+    rows++;
+    // feed the casing, line and tubing first, so a cycle opening on this row sees this row's pressures
+    const order = names.map((n, i) => i).filter((i) => i > 0).sort((a, b) => (names[a] === T.flow || names[a] === T.valve) - (names[b] === T.flow || names[b] === T.valve));
+    for (const i of order) if (Number.isFinite(vals[i - 1])) onReading(ts, names[i], vals[i - 1]);
+  }
+}
+let downRows = 0;
 
 for (const f of files) readFile(f);
 if (flowing === false && openTs !== null && lastFlowTs !== null && lastTs - lastFlowTs >= minShut) closeCycle(lastFlowTs);
@@ -107,5 +144,5 @@ if (out) fs.writeFileSync(out, lines.join('\n') + '\n'); else process.stdout.wri
 
 const days = cycles.length ? (cycles[cycles.length - 1].openTs - cycles[0].openTs) / 86400 : 0;
 const med = (a) => { const s = a.filter(Number.isFinite).sort((x, y) => x - y); return s.length ? s[s.length >> 1] : NaN; };
-console.error(`${well}: ${files.length} files, ${rows} readings${outOfOrder ? `, ${outOfOrder} out of order skipped` : ''}${blips ? `, ${blips} valve blips under ${minFlow / 60} min ignored` : ''} → ${cycles.length} cycles over ${days.toFixed(0)} days`
+console.error(`${well}: ${files.length} files, ${rows} readings${outOfOrder ? `, ${outOfOrder} out of order skipped` : ''}${downRows ? `, ${downRows} all-zero rows (RTU down) left as gaps` : ''}${blips ? `, ${blips} valve blips under ${minFlow / 60} min ignored` : ''} → ${cycles.length} cycles over ${days.toFixed(0)} days`
   + (cycles.length ? ` (${(cycles.length / Math.max(days, 1)).toFixed(1)}/day, median shut-in ${r1(med(cycles.map((c) => (c.openTs - c.closeTs) / 60)))} min, median flow ${r1(med(cycles.map((c) => (c.endTs - c.openTs) / 60)))} min, gas ${r1(cycles.reduce((a, c) => a + c.gas, 0) / Math.max(days, 1))} E3m3/d)` : ''));

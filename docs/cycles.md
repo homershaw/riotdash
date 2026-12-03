@@ -25,7 +25,7 @@ The Advisor runs plain checks on each well's cycles: the last 48 hours (or the l
 | Plunger arriving too fast / slowly | median velocity more than 25 % off the target (SPT2.12) | shut-in too long / too short, or more liquid |
 | Plunger slowing down / arriving faster | no target set: median velocity 25 % lower / 35 % higher than the well's own baseline | more liquid (early loading) / a change at the well or a worn plunger |
 | Late and failed arrivals rising | 10 %+ failed (at least 2), or late + failed up 15 points to 25 %+ | liquid loading |
-| Cycle timing changed (note) | median shut-in or flow time changed 15 % and 5 min or more, or setpoints changed | a setpoint change; shown with gas before and after so you can judge it |
+| Cycle timing changed (note) | median shut-in or flow time changed 20 % and 15 min or more, or setpoints changed | a setpoint change; shown with gas before and after so you can judge it |
 | Gas down | gas per day 25 % or more below the 14-day baseline | the other findings, or decline or measurement |
 
 The line-pressure and gas thresholds were set by replaying 17 months of two real wells: low-pressure gathering lines swing 20–50 kPa a day, so smaller changes are not flagged.
@@ -92,6 +92,11 @@ node server/index.js import-cycles well1-cycles.csv
 - Casing and line come from `--casing` (default `Casing`) and `--line` (default `Line`). Gas is the flow rate, taken as E3m3/d, integrated over the flow period.
 - Cycles across a gap in the data longer than 60 min (`--max-gap`) are dropped. Times without an offset are read with `--tz`.
 - Raw history has no plunger sensor, so arrivals are `none` and the velocity and arrival checks don't apply.
+- Wide exports work too, one row per sample (`Time, Casing Press (kPa), Line Press (kPa), Flow Rate (e3m3/d), Tubing Press (kPa), …`, dates like `1/1/2026 0:00`). Columns are found by name; a row of all zeros is taken as the RTU being down. For a well with no valve tag, cycles come from the flow rate: `--flow-on 0.5` sets the rate that counts as flowing.
+
+```
+node tools/hist-to-cycles.js 02-04-059-25W5M_Current.csv --well "02-04-059-25W5M" --tz -07:00 --flow-on 0.5 --out 0204-cycles.csv
+```
 
 To see what the Advisor would have said over a well's whole history, day by day:
 
