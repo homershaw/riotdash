@@ -1,7 +1,8 @@
 # Changelog
 
 ## 0.13.2
-- `tools/hist-to-cycles.js` reads wide RTU exports (one row per sample, a column per value) and finds cycles from the flow rate when there is no valve tag. All-zero rows (RTU down) are left as gaps.
+- `tools/hist-to-cycles.js` reads wide RTU exports (one row per sample, a column per value) and finds cycles from the flow rate when there is no valve tag. All-zero rows (RTU down) are left as gaps. Report lines above the header (Site:, Data Logger:) are skipped.
+- Fix: `tools/hist-to-cycles.js` could subtract gas when the flow trickled below the flowing threshold just before a close, giving negative or low gas per cycle.
 - Advisor: *Cycle timing changed* needs 20 % and 15 min (one 5-minute sample no longer counts as a change), and timing and gas comparisons are skipped while a well barely cycles (its last 10 cycles span over a week).
 
 ## 0.13.1
