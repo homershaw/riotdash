@@ -45,6 +45,8 @@ function evaluate(records, { now = Date.now() / 1000 } = {}) {
   // gas periods run from the close before each window, so each window holds whole cycles
   const rFrom = ri > 0 ? (records[ri - 1].endTs || rStart) : rStart, bFrom = bi > 0 ? (records[bi - 1].endTs || (base[0] || {}).openTs) : (base[0] || {}).openTs;
   const win = (ref - rStart) / H > 50 ? `last ${recent.length} cycles` : 'last 48 h';
+  // a well that barely cycles (its last 10 cycles span over a week) has no steady pattern to compare timing or gas with
+  const irregular = ref - rStart > 7 * D;
   const spacingH = median(records.slice(Math.max(1, records.length - 40)).map((c, i, a) => (i ? c.openTs - a[i - 1].openTs : null)).filter((x) => x > 0)) / H || 3;
   const span = (l) => (l.length ? (l[l.length - 1].openTs - l[0].openTs) / D : 0);
   const add = (f) => out.push({ severity: 'warn', ...f });
@@ -161,10 +163,11 @@ function evaluate(records, { now = Date.now() / 1000 } = {}) {
 
   // 5b. Cycle timing changed (setpoints changed at the well or remotely): report it with its effect, so a gas change
   // that follows a timer change is read as the result of the change, not as a well problem.
-  if (recent.length >= 6 && base.length >= 30) {
+  if (!irregular && recent.length >= 6 && base.length >= 30) {
     const sh = [median(base.map((c) => c.shutInMin)), median(recent.map((c) => c.shutInMin))];
     const fl = [median(base.map((c) => c.flowMin)), median(recent.map((c) => c.flowMin))];
-    const ch = (a) => a[0] > 0 && Math.abs(a[1] / a[0] - 1) >= 0.15 && Math.abs(a[1] - a[0]) >= 5;
+    // 20 % and 15 min: smaller moves are often one sample of a 5-minute log
+    const ch = (a) => a[0] > 0 && Math.abs(a[1] / a[0] - 1) >= 0.2 && Math.abs(a[1] - a[0]) >= 15;
     const spChanged = recent.some((c) => c.sp) && JSON.stringify(recent[recent.length - 1].sp || {}) !== JSON.stringify((base[base.length - 1] || {}).sp || {});
     if (ch(sh) || ch(fl) || spChanged) {
       const gpc = (l) => { const g = l.filter((c) => c.gas !== undefined); return g.length ? g.reduce((x, c) => x + c.gas, 0) / g.length : null; };
@@ -178,7 +181,7 @@ function evaluate(records, { now = Date.now() / 1000 } = {}) {
   }
 
   // 6. Production down against the well's own baseline (gas per day)
-  if (recent.length >= 8 && base.length >= 40) {
+  if (!irregular && recent.length >= 8 && base.length >= 40) {
     const gR = gasPerDay(recent, rFrom, ref), gB = gasPerDay(base, bFrom, rFrom);
     if (gR !== null && gB > 0 && gR < gB * 0.75) {
       const causes = out.filter((f) => ['loading', 'casing-build', 'line-high', 'creep', 'slow', 'fast', 'timing', 'no-cycles'].includes(f.id)).map((f) => f.title.toLowerCase());
