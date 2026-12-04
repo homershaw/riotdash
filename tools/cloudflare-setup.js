@@ -3,6 +3,8 @@
 // One-command Cloudflare Tunnel setup for riotdash.
 //   ./deploy/cloudflare/setup.sh --hostname dash.example.com     (browser login, no API token)
 //   ./deploy/cloudflare/setup.sh --token                         (use a Cloudflare API token instead)
+//   ./deploy/cloudflare/setup.sh --domain riotdash.com           (customers: riotdash.com for you, <name>.riotdash.com
+//                                                                 for each customer, on the tunnel set up before)
 //
 // It will: make sure a login exists for internet access, create (or reuse) a Cloudflare Tunnel,
 // point https://<hostname> at this machine, create the DNS record, install cloudflared and
@@ -287,6 +289,74 @@ async function setupWithLogin(port) {
   return hostname;
 }
 
+// ---------- customer domain: <domain> and *.<domain> on the existing tunnel ----------
+// Each customer is reached at <subdomain>.<domain> (server/tenants.js). One wildcard DNS record and one wildcard
+// ingress rule cover every customer, so adding a customer later needs no Cloudflare changes.
+async function setupDomain(port, domain, cfgPath) {
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) die(`"${domain}" doesn't look like a domain. Use something like riotdash.com`);
+  step('cloudflared');
+  if (!which('cloudflared')) { try { await installCloudflared(); } catch (e) { die('Could not install cloudflared: ' + e.message); } }
+  ok('cloudflared ' + (cfd(['--version']).out.split('\n')[0] || '').replace(/^cloudflared version /, ''));
+
+  step('Tunnel');
+  const etc = '/etc/cloudflared', ymlPath = path.join(etc, 'config.yml');
+  if (!fs.existsSync(ymlPath)) die(`${ymlPath} not found. Set up the tunnel first:  sudo ./deploy/cloudflare/setup.sh --hostname dash.example.com`);
+  let yml = fs.readFileSync(ymlPath, 'utf8');
+  const tid = (yml.match(/^tunnel:\s*(\S+)/m) || [])[1];
+  if (!tid) die(`No tunnel id in ${ymlPath}.`);
+  ok(`tunnel ${tid} (from ${ymlPath})`);
+
+  step(`Log in to Cloudflare for ${domain}`);
+  // cloudflared's login is per domain: log in again and pick the new one. The previous login is kept aside.
+  // (Never test-route with the old login: cloudflared would quietly create <domain>.<old domain>.)
+  const home = os.homedir(), cert = path.join(home, '.cloudflared', 'cert.pem'), mark = path.join(home, '.cloudflared', 'cert-domain.txt');
+  const markedFor = fs.existsSync(mark) && fs.existsSync(cert) ? fs.readFileSync(mark, 'utf8').trim() : '';
+  if (markedFor === domain) ok(`already logged in for ${domain}`);
+  else {
+    if (fs.existsSync(cert)) { const keep = cert.replace(/\.pem$/, `.before-${domain}.pem`); fs.renameSync(cert, keep); ok(`previous login kept as ${keep}`); }
+    console.log('  A link will appear below. Open it, sign in to Cloudflare, click ' + c.b(domain) + ', then ' + c.b('Authorize') + '.\n');
+    const r = cfd(['tunnel', 'login'], { inherit: true });
+    if (!r.ok || !fs.existsSync(cert)) die('Cloudflare login did not finish. Run the setup again to retry.');
+    fs.writeFileSync(mark, domain + '\n');
+    ok('logged in');
+  }
+
+  step('DNS');
+  for (const host of [domain, `*.${domain}`]) {
+    const r = cfd(['tunnel', 'route', 'dns', '--overwrite-dns', tid, host]);
+    // cloudflared reports the name it created; anything longer means the login was for another domain
+    const made = ((r.out + ' ' + r.err).match(/CNAME\s+(\S+)/) || [])[1];
+    if (r.ok && made && made.replace(/\.$/, '') !== host) { try { fs.unlinkSync(mark); } catch { /* ignore */ } die(`cloudflared created ${made} instead of ${host}: the login is for another domain. Delete that record in the Cloudflare dashboard, then run this again and pick ${domain} when logging in.`); }
+    if (!r.ok) die(`Creating the DNS record for ${host} failed:\n${r.err || r.out}\n(Did you pick ${domain} when logging in? Is ${domain} added to your Cloudflare account?)`);
+    ok(`${host} → tunnel`);
+  }
+
+  step('Tunnel routes');
+  let added = 0;
+  for (const host of [domain, `*.${domain}`]) {
+    if (new RegExp(`hostname:\\s*["']?${host.replace(/[.*]/g, (m) => '\\' + m)}["']?\\s*$`, 'm').test(yml)) { ok(`${host} already routed`); continue; }
+    const rule = `  - hostname: "${host}"\n    service: http://localhost:${port}\n`;
+    const i = yml.search(/^\s*- service: http_status:404/m);
+    yml = i >= 0 ? yml.slice(0, i) + rule + yml.slice(i) : yml + rule + '  - service: http_status:404\n';
+    added++;
+  }
+  if (added) {
+    fs.copyFileSync(ymlPath, ymlPath + '.bak');
+    fs.writeFileSync(ymlPath, yml);
+    ok(`${ymlPath} updated (previous version: config.yml.bak)`);
+    if (run('systemctl', ['restart', 'cloudflared'], true) === null) die('Restarting cloudflared failed. Check: sudo journalctl -u cloudflared');
+    ok('cloudflared restarted');
+    if (await waitForConnection()) ok('tunnel connected to Cloudflare'); else warn('No tunnel connection yet. Check: sudo journalctl -u cloudflared -n 40 --no-pager');
+  }
+
+  step('riotdash');
+  const cfg = users.readConfig(cfgPath);
+  cfg.customers = { ...(cfg.customers || {}), domain };
+  users.writeConfig(cfgPath, cfg);
+  ok(`customers.domain = ${domain} in ${cfgPath} (picked up without a restart)`);
+  return domain;
+}
+
 // Watch the service log for "Registered tunnel connection" (up to ~45 s).
 async function waitForConnection() {
   for (let i = 0; i < 15; i++) {
@@ -335,9 +405,10 @@ async function waitForConnection() {
   }
   if (cfg.remote && cfg.remote.requireLogin === false) warn('remote.requireLogin is false in config.json — internet visitors would NOT need to log in. Set it to true.');
 
-  // 3. connect to Cloudflare: browser login (default) or API token
+  // 3. connect to Cloudflare: browser login (default) or API token; --domain adds a customer domain to that tunnel
   const useToken = !!process.env.CLOUDFLARE_API_TOKEN || flag('token');
-  const hostname = useToken ? await setupWithToken(port, skipInstall) : await setupWithLogin(port);
+  const domain = opt('domain');
+  const hostname = domain ? await setupDomain(port, domain.toLowerCase(), cfgPath) : useToken ? await setupWithToken(port, skipInstall) : await setupWithLogin(port);
 
   // 8. check
   step('Checking https://' + hostname);
@@ -349,6 +420,15 @@ async function waitForConnection() {
   if (up) ok('the site answers');
   else warn("It isn't answering yet. New DNS names can take a few minutes. Check again shortly, and that riotdash is running.");
 
+  if (domain) {
+    console.log(`
+${c.b('Done.')}
+  You (admin)    ${c.b(`https://${domain}`)}      log in with your admin login
+  Customers      ${c.b(`https://<subdomain>.${domain}`)}   add customers and their logins on the Riots page
+  Any customer subdomain works at once: one wildcard record covers them all.
+`);
+    return;
+  }
   console.log(`
 ${c.b('Done.')}
   Dashboard      ${c.b(`https://${hostname}`)}      (log in with the username/password above)

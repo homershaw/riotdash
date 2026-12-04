@@ -67,7 +67,7 @@ function stageUpdate(root, buf) {
   try { entries = readTar(buf); } catch (e) { throw new Error('Not a valid .tar.gz package (' + e.message + ')'); }
   const files = normaliseEntries(entries);
   const pkgFile = files.find((f) => f.rel === 'package.json');
-  if (!pkgFile) throw new Error('Package has no package.json — is this an MQTT Dash release?');
+  if (!pkgFile) throw new Error('Package has no package.json — is this a riotdash release?');
   let pkg;
   try { pkg = JSON.parse(pkgFile.data.toString('utf8')); } catch { throw new Error('package.json in the upload is not valid JSON'); }
   if (pkg.name !== 'mqtt-dash') throw new Error(`This package is "${pkg.name}", not mqtt-dash`);

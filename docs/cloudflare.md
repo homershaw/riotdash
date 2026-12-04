@@ -106,3 +106,13 @@ sudo apt-get update && sudo apt-get install cloudflared
 ```
 
 > **Port forwarding:** don't also forward ports 8080/1883 on your router. Traffic that skips Cloudflare looks local to riotdash and wouldn't be asked to log in.
+
+## A domain for customers (riotdash.com)
+
+To give each customer its own address (`<name>.riotdash.com`) on the tunnel you already have:
+
+```
+sudo ./deploy/cloudflare/setup.sh --domain riotdash.com
+```
+
+It logs in to Cloudflare for that domain, adds `riotdash.com` and `*.riotdash.com` to the tunnel, and tells riotdash the domain. Then add customers on the Riots page. See [Customers](customers.md).

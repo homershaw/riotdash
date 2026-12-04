@@ -789,3 +789,58 @@ export function widgetTopics(w) {
   if (def.topics) return def.topics(w.props).filter(Boolean);
   return w.props.topic ? [w.props.topic] : [];
 }
+
+// ---------- Advisor and cycle history (server/advisor.js, server/cycles.js) ----------
+// Reads /api/cycles/<well> (the controller's plunger cycle records) every 5 minutes: the Advisor's findings,
+// a few headline numbers, cycles and gas per day, and the latest cycles.
+const ADV_SEV = { alarm: ['Alarm', '⛔'], warn: ['Warning', '⚠'], info: ['Note', 'ℹ'] };
+const ADV_ARR = [['ontime', 'On time', 'var(--ok)'], ['early', 'Early', '#a78bfa'], ['late', 'Late', '#f97316'], ['failed', 'Failed', 'var(--alarm)']];
+WIDGETS.advisor = {
+  label: 'Advisor', group: 'Process', size: [1000, 560],
+  defaults: { well: '', days: 14 },
+  fields: [{ key: 'well', label: 'Controller ID', type: 'text', hint: 'e.g. FED0: its plunger cycle records' }, { key: 'days', label: 'Days shown', type: 'number' }],
+  topics: () => [],
+  create(el, p) {
+    const body = h('div', { class: 'adw' }, h('div', { class: 'empty-hint' }, p.well ? 'Loading…' : 'Set the controller ID'));
+    el.append(body);
+    if (!p.well) return {};
+    const f = (x, d = 0) => (x === null || x === undefined || !Number.isFinite(Number(x)) ? '—' : Number(x).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d }));
+    const when = (t) => new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const bars = (days, key, color) => {
+      const max = Math.max(1e-9, ...days.map((d) => d[key] || 0));
+      return h('div', { class: 'adw-bars' }, ...days.map((d) => h('i', { title: `${d.day}: ${f(d[key], key === 'gas' ? 2 : 0)}`, style: { height: `${Math.max(2, (d[key] || 0) / max * 100)}%`, background: color } })));
+    };
+    async function load() {
+      let d;
+      try {
+        const r = await fetch(`/api/cycles/${encodeURIComponent(p.well)}?days=${num(p.days) || 14}&tz=${-new Date().getTimezoneOffset()}&limit=8`);
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+        d = await r.json();
+      } catch (e) { body.replaceChildren(h('div', { class: 'empty-hint' }, 'Cycle history unavailable: ' + e.message)); return; }
+      if (!d.total) { body.replaceChildren(h('div', { class: 'empty-hint' }, 'No plunger cycles recorded yet. The controller adds one at the end of every cycle.')); return; }
+      const days = d.daily, asc = [...days].reverse(), n = days.length || 1, sum = (k) => days.reduce((a, x) => a + (x[k] || 0), 0);
+      const judged = sum('ontime') + sum('early') + sum('late') + sum('failed'), gd = days.filter((x) => x.gas !== null);
+      const vel = days.filter((x) => x.avgVelocity).map((x) => x.avgVelocity);
+      const a = d.advisor || { findings: [] };
+      body.replaceChildren(
+        h('div', { class: 'adw-find' }, ...(a.findings.length ? a.findings.map((x) => h('div', { class: 'adw-card ' + x.severity },
+          h('div', { class: 'adw-t' }, h('span', {}, (ADV_SEV[x.severity] || ADV_SEV.info)[1], ' ', (ADV_SEV[x.severity] || ADV_SEV.info)[0]), h('b', {}, x.title)),
+          h('p', {}, x.detail), h('p', { class: 'adw-c' }, h('em', {}, 'Likely cause: '), x.cause), h('p', { class: 'adw-c' }, h('em', {}, 'Consider: '), x.action)))
+          : [h('div', { class: 'adw-ok' }, '✓ Nothing unusual in the recent cycles')])),
+        h('div', { class: 'adw-row' },
+          h('div', { class: 'adw-k' }, h('span', {}, 'Cycles / day'), h('b', {}, f(sum('cycles') / n, 1)), bars(asc, 'cycles', 'var(--accent)')),
+          h('div', { class: 'adw-k' }, h('span', {}, 'Gas / day'), h('b', {}, gd.length ? f(gd.reduce((x, y) => x + y.gas, 0) / gd.length, 2) : '—', h('small', {}, ' E3m3')), bars(asc, 'gas', 'var(--accent2)')),
+          h('div', { class: 'adw-k' }, h('span', {}, 'On-time arrivals'), h('b', {}, judged ? f(sum('ontime') / judged * 100) : '—', h('small', {}, ' %')),
+            h('div', { class: 'adw-legend' }, ...ADV_ARR.map(([k, name, c]) => h('span', {}, h('i', { style: { background: c } }), `${name} ${f(sum(k))}`)))),
+          h('div', { class: 'adw-k' }, h('span', {}, 'Velocity'), h('b', {}, vel.length ? f(vel.reduce((x, y) => x + y, 0) / vel.length) : '—', h('small', {}, ' m/min')), bars(asc, 'avgVelocity', '#a78bfa'))),
+        h('table', { class: 'adw-tbl' }, h('thead', {}, h('tr', {}, ...['Opened', 'Shut-in', 'Trip', 'Arrival', 'm/min', 'Flow', 'Casing / line at open', 'Gas'].map((t) => h('th', {}, t)))),
+          h('tbody', {}, ...d.cycles.slice(0, 8).map((c) => h('tr', {}, h('td', {}, when(c.openTs)), h('td', {}, f(c.shutInMin, 1)), h('td', {}, f(c.tripMin, 1)),
+            h('td', { class: c.arrival === 'failed' ? 'bad' : c.arrival === 'late' || c.arrival === 'early' ? 'warn' : '' }, (ADV_ARR.find(([k]) => k === c.arrival) || [, c.arrival === 'none' ? '—' : c.arrival])[1]),
+            h('td', {}, f(c.velocity)), h('td', {}, f(c.flowMin, 1)), h('td', {}, `${f(c.casingOpen)} / ${f(c.lineOpen)}`), h('td', {}, f(c.gas, 2)))))),
+        h('div', { class: 'adw-foot' }, `Last ${num(p.days) || 14} days · ${f(d.total)} cycles${a.asOf ? ' · Advisor as of ' + when(a.asOf) : ''}`));
+    }
+    load();
+    const timer = setInterval(load, 5 * 60e3);
+    return { destroy() { clearInterval(timer); } };
+  },
+};

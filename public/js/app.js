@@ -114,7 +114,7 @@ async function openDashboard(id) {
   $('#dashSelect').value = id;
   prefs.set('lastDash', id);
   if (location.hash !== '#/d/' + id) history.replaceState(null, '', '#/d/' + id);
-  document.title = state.dash.name + ' · MQTT Dash';
+  document.title = state.dash.name + ' · riotdash';
   renderAll();
 }
 
@@ -650,9 +650,24 @@ function initUI() {
   setInterval(renderExplorer, 500);
 }
 
+// Who is signed in (server/tenants.js): a customer login sees only its wells and no admin pages.
+async function loadMe() {
+  let me = {};
+  try { me = await (await fetch('/api/session', { cache: 'no-store' })).json(); } catch { /* offline */ }
+  state.me = me;
+  document.body.classList.toggle('role-customer', me.role === 'customer');
+  if (me.customer) { $('#custName').textContent = me.customer.name; $('#custName').hidden = false; document.title = me.customer.name + ' · riotdash'; }
+  if (me.cookie) {
+    $('#signOut').hidden = false;
+    $('#signOut').addEventListener('click', async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/login'; });
+  }
+  return me;
+}
+
 // ---------------- boot ----------------
 (async function main() {
   applyTheme(prefs.get('theme', 'dark'));
+  const me = await loadMe();
   if (prefs.get('showLeft', false)) document.body.classList.add('show-left');
   initUI();
   initUpdates();
@@ -661,9 +676,12 @@ function initUI() {
   await loadDashboards();
   const m = location.hash.match(/^#\/d\/(.+)$/);
   await seedTopics();
-  await openDashboard(m ? m[1] : prefs.get('lastDash', null));
+  // a customer opens on their wells overview unless they were on one of their pages
+  const first = m ? m[1] : prefs.get('lastDash', null);
+  const own = (id) => state.dashboards.some((d) => d.id === id);
+  await openDashboard(own(first) ? first : me.customer && own('wells-' + me.customer.id) ? 'wells-' + me.customer.id : first);
   connect();
   setInterval(seedTopics, 60000);
   const pendingBadge = async () => { try { const i = await (await fetch('/api/info')).json(); const b = $('#riotsBadge'); if (b) { b.textContent = i.riotsPending || ''; b.hidden = !i.riotsPending; } } catch { /* ignore */ } };
-  pendingBadge(); setInterval(pendingBadge, 15000);
+  if (me.role !== 'customer') { pendingBadge(); setInterval(pendingBadge, 15000); }
 })();

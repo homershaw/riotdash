@@ -1,4 +1,4 @@
-# Cloudflare Tunnel (locally-managed) for MQTT Dash.
+# Cloudflare Tunnel (locally-managed) for riotdash.
 # 1. cloudflared tunnel login
 # 2. cloudflared tunnel create mqtt-dash          -> prints the tunnel UUID and writes <UUID>.json
 # 3. cloudflared tunnel route dns mqtt-dash dash.example.com

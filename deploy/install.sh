@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs MQTT Dash as a systemd service on Linux.
+# Installs riotdash as a systemd service on Linux.
 # Usage: sudo ./deploy/install.sh [--with-simulator]
 set -euo pipefail
 
@@ -31,7 +31,7 @@ systemctl enable --now mqtt-dash
 [[ -d /usr/share/applications ]] && cp "$SRC/deploy/mqtt-dash.desktop" /usr/share/applications/ || true
 
 echo
-echo "MQTT Dash installed."
+echo "riotdash installed."
 echo "  Dashboard : http://localhost:8080/"
 echo "  MQTT TCP  : mqtt://<this-host>:1883"
 echo "  MQTT WS   : ws://<this-host>:8080/mqtt"

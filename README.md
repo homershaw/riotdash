@@ -1,6 +1,6 @@
 # riotdash
 
-**Riot MQTT Broker.** A self-hosted MQTT broker with a drag-and-drop dashboard, in one small service for Linux. The app itself is called *MQTT Dash*.
+**riotdash** is a self-hosted MQTT broker with a drag-and-drop dashboard for RIOT well controllers, in one small service for Linux. One install can serve several customers, each on its own address with only its own wells.
 
 - **Broker:** MQTT 3.1.1 on TCP `:1883`, and MQTT over WebSockets at `/mqtt` on the web port. Supports retained messages, last will, `+`/`#` wildcards, optional username/password and per-user publish limits.
 - **Dashboards:**
@@ -32,6 +32,7 @@ bash deploy/install-service.sh  # optional: run as a service that starts at boot
 | [Getting started](docs/getting-started.md) | Install, run, change ports, reach it from other devices, firewall, run as a service |
 | [Dashboards](docs/dashboards.md) | Editor, widgets, binding topics, JSON paths, phone/tablet layouts |
 | [RIOT controllers](docs/riots.md) | Approving controllers, auto-built well pages, friendly names, message format |
+| [Customers](docs/customers.md) | Customer addresses (riotdash.com), logins, what customers see |
 | [Plunger cycles](docs/cycles.md) | Cycle history per well, importing other wells' history, the cycle record format |
 | [Explorer](docs/explorer.md) | Browsing topics, history, publishing, clients |
 | [Configuration](docs/configuration.md) | `config.json` reference, broker users and passwords |
