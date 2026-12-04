@@ -77,6 +77,7 @@ function wellPage(d, { prefix, labelFor }) {
     const suffix = optRuns(d).length > 1 ? ` · run ${run}` : '';
     L.section('Plunger lift' + suffix, [{ type: 'plunger', w: WIDTH - 20, h: 430, props: { label: '', topic: ot } }]);
     L.section('Optimizer trend (6 h)' + suffix, [{ type: 'opttrend', w: WIDTH - 20, h: 330, props: { label: '', topic: ot, hours: 6 } }]);
+    if (run === optRuns(d)[0]) L.section('Advisor and cycle history', [advisorWidget(d.id, WIDTH - 20)]);
   }
 
   L.section('Pressures', g.pressure.map(gauge));
@@ -105,6 +106,9 @@ function wellPage(d, { prefix, labelFor }) {
   };
 }
 
+// The Advisor and cycle history of a controller (its plunger cycle records, server/cycles.js)
+function advisorWidget(id, w) { return { type: 'advisor', w, h: 560, props: { label: '', well: id, days: 14 } }; }
+
 // Optimizer runs a controller reports (opt7/<run> seen, or announced in its info topics)
 function optRuns(d) {
   const runs = new Set(Object.keys(d.opt7 || {}).map(Number));
@@ -119,11 +123,11 @@ function keyTags(d) {
   return [...g.flow.filter((t) => /RATE/.test(t.name)), ...g.pressure, ...g.analogIn].slice(0, 2);
 }
 
-function overviewPage(devices, { prefix, labelFor }) {
+function overviewPage(devices, { prefix, labelFor, title = 'Riots', customer }) {
   const widgets = []; let n = 0, order = 0;
   const add = (type, x, y, w, h, props) => { const wd = { id: 'o' + (++n), type, x, y, w, h, props: { frame: false, label: '', ...props } }; if (!wd.props.mobileHide) wd.props.mobileOrder = ++order; widgets.push(wd); };
-  add('label', 20, 10, 700, 44, { text: 'Riots', fontSize: 26, bold: true });
-  add('label', 20, 52, 900, 22, { text: devices.length ? 'Tap a controller to open its page.' : 'No approved controllers yet. Approve one on the Riots page.', fontSize: 13, bold: false, color: '#8492a6' });
+  add('label', 20, 10, 700, 44, { text: title, fontSize: 26, bold: true });
+  add('label', 20, 52, 900, 22, { text: devices.length ? 'Tap a well to open its page.' : customer ? 'No wells yet.' : 'No approved controllers yet. Approve one on the Riots page.', fontSize: 13, bold: false, color: '#8492a6' });
   const TW = 330, TH = 250, COLS = 4;
   devices.forEach((d, i) => {
     const base = `${prefix}/${d.id}`;
@@ -140,7 +144,10 @@ function overviewPage(devices, { prefix, labelFor }) {
     vals.forEach((v, k) => add('value', x + 10 + k * (cw + 10), y + 110, cw, 92, { ...v, fontSize: 24, frame: true, link: pageId(d.id) }));
     add('label', x + 14, y + TH - 36, TW - 28, 24, { text: 'Open →', fontSize: 13, bold: true, color: '#38bdf8', link: pageId(d.id), align: 'right' });
   });
-  return { name: 'Riots', settings: { grid: 10, width: 1420, height: Math.max(400, 110 + Math.ceil(devices.length / COLS) * (TH + 14)), generated: { by: 'riot', overview: true, at: Date.now() } }, widgets };
+  return { name: title, settings: { grid: 10, width: 1420, height: Math.max(400, 110 + Math.ceil(devices.length / COLS) * (TH + 14)), generated: { by: 'riot', overview: true, at: Date.now() }, ...(customer ? { customer } : {}) }, widgets };
 }
 
-module.exports = { wellPage, overviewPage, pageId, OVERVIEW_ID, grouper, optRuns };
+// A customer's own overview page
+const customerOverviewId = (cid) => `wells-${cid}`;
+
+module.exports = { wellPage, overviewPage, pageId, OVERVIEW_ID, customerOverviewId, grouper, optRuns, advisorWidget };

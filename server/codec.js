@@ -81,11 +81,13 @@ function decodePublish(p) {
   return { topic, id, qos, retain: !!(p.flags & 1), dup: !!(p.flags & 8), payload: Buffer.from(r.rest()) };
 }
 
-function encodeConnect({ clientId, keepalive = 60, clean = true, username, password }) {
+function encodeConnect({ clientId, keepalive = 60, clean = true, username, password, will }) {
   let flags = clean ? 2 : 0;
   if (username) flags |= 0x80;
   if (password) flags |= 0x40;
+  if (will) flags |= 4 | ((will.qos || 0) << 3) | (will.retain ? 0x20 : 0);
   const parts = [str('MQTT'), Buffer.from([4, flags]), u16(keepalive), str(clientId)];
+  if (will) { const pl = Buffer.from(String(will.payload)); parts.push(str(will.topic), u16(pl.length), pl); }
   if (username) parts.push(str(username));
   if (password) parts.push(str(password));
   return packet(TYPES.CONNECT, 0, Buffer.concat(parts));

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.14.0
+- **Customers.** Each customer signs in at its own address (`<name>.riotdash.com`) and sees only the controllers you assign to it, view only. Admin pages (Riots, Cycles, Explorer, updates) are hidden from customers and refused by the server, and the broker only delivers a customer's own controllers' topics. See [Customers](docs/customers.md).
+- Add customers and their logins on the Riots page; pick the customer when approving a controller, or change it in the Controllers list. Each customer gets its own overview page.
+- **Login page** with sign-out, instead of the browser's password pop-up, for access through the internet. Sessions last 30 days; a password reset signs the old sessions out.
+- **Advisor and cycle history on well pages:** the Advisor's findings, cycles, gas, arrivals and velocity for the last 14 days, and the latest cycles. Added to every optimizer well page (Rebuild page for existing ones).
+- Cloudflare: `sudo ./deploy/cloudflare/setup.sh --domain riotdash.com` adds `riotdash.com` and `*.riotdash.com` to the existing tunnel.
+- The app is called **riotdash** everywhere.
+- Security, from a review of the customer rules:
+  - An MQTT last will goes through the same publish check as other messages.
+  - Only the same login can take over an MQTT client id.
+  - Password guessing is limited on the login page, Basic auth and MQTT alike, per address and per name.
+  - Removed logins and password resets also cut MQTT access.
+  - A malformed header can no longer crash the server.
+  - From your own network, riotdash answers only to its IP, machine name, `.local` names or `http.allowedHosts` (protects against DNS rebinding).
+
 ## 0.13.2
 - `tools/hist-to-cycles.js` reads wide RTU exports (one row per sample, a column per value) and finds cycles from the flow rate when there is no valve tag. All-zero rows (RTU down) are left as gaps.
 - Advisor: *Cycle timing changed* needs 20 % and 15 min (one 5-minute sample no longer counts as a change), and timing and gas comparisons are skipped while a well barely cycles (its last 10 cycles span over a week).

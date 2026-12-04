@@ -17,6 +17,7 @@ class WsConnection extends EventEmitter {
     socket.setNoDelay(true);
     socket.on('data', (d) => this.onData(d));
     socket.on('close', () => this.finish());
+    socket.on('end', () => { try { socket.destroy(); } catch { /* gone */ } this.finish(); });   // half-open: close now, so the will and cleanup don't wait
     socket.on('error', (e) => { this.emit('error', e); this.finish(); });
     if (head && head.length) this.onData(head);
   }

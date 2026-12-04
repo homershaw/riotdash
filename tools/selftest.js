@@ -13,7 +13,7 @@ const C = require('../server/codec');
 
 const HTTP = 18080 + Math.floor(Math.random() * 500), MQTT = 11883 + Math.floor(Math.random() * 500);
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mqttdash-'));
-fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ http: { port: HTTP, host: '127.0.0.1' }, mqtt: { port: MQTT, host: '127.0.0.1' }, dataDir: './data', riot: { writeTimeoutMs: 1500 } }));
+fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ http: { port: HTTP, host: '127.0.0.1' }, mqtt: { port: MQTT, host: '127.0.0.1' }, dataDir: './data', riot: { writeTimeoutMs: 1500 }, customers: { domain: 'example.com' } }));
 const srv = spawn(process.execPath, [path.join(__dirname, '../server/index.js')], { env: { ...process.env, MQTTDASH_CONFIG: path.join(dir, 'config.json') }, stdio: ['ignore', 'pipe', 'inherit'] });
 
 let failures = 0;
@@ -59,6 +59,38 @@ function wsMqtt(headers, username, password) {
       setTimeout(() => resolve(-1), 2000);
     });
     req.on('error', () => resolve(-2));
+    req.end();
+  });
+}
+
+// MQTT over WebSocket that stays open: subscribe, then collect what the broker delivers.
+function wsMqttSub(headers, username, password, filters) {
+  return new Promise((resolve) => {
+    const req = http.request({ host: '127.0.0.1', port: HTTP, path: '/mqtt', headers: {
+      Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': crypto.randomBytes(16).toString('base64'), 'Sec-WebSocket-Protocol': 'mqtt', ...headers } });
+    req.on('upgrade', (res, sock) => {
+      const send = (buf) => { const mask = crypto.randomBytes(4); const d = Buffer.from(buf); for (let i = 0; i < d.length; i++) d[i] ^= mask[i & 3];
+        const len = d.length < 126 ? Buffer.from([0x82, 0x80 | d.length]) : Buffer.from([0x82, 0x80 | 126, d.length >> 8, d.length & 255]);
+        sock.write(Buffer.concat([len, mask, d])); };
+      const parser = new C.Parser(), out = { msgs: [], connack: -1, publish: (topic, payload) => send(C.encodePublish({ topic, payload })), close: () => sock.destroy() };
+      let buf = Buffer.alloc(0);
+      sock.on('data', (d) => {
+        buf = Buffer.concat([buf, d]);
+        while (buf.length >= 2) {   // unmasked server frames
+          let len = buf[1] & 127, off = 2;
+          if (len === 126) { if (buf.length < 4) break; len = buf.readUInt16BE(2); off = 4; } else if (len === 127) { if (buf.length < 10) break; len = Number(buf.readBigUInt64BE(2)); off = 10; }
+          if (buf.length < off + len) break;
+          for (const p of parser.feed(buf.subarray(off, off + len))) {
+            if (p.type === C.TYPES.CONNACK) { out.connack = p.body[1]; if (out.connack === 0) send(C.encodeSubscribe(1, filters.map((f) => [f, 0]))); }
+            else if (p.type === C.TYPES.PUBLISH) out.msgs.push(C.decodePublish(p).topic);
+          }
+          buf = buf.subarray(off + len);
+        }
+      });
+      send(C.encodeConnect({ clientId: 'wss-' + Math.random().toString(16).slice(2, 8), username, password }));
+      setTimeout(() => resolve(out), 600);
+    });
+    req.on('error', () => resolve({ connack: -2, msgs: [] }));
     req.end();
   });
 }
@@ -118,7 +150,7 @@ function wsMqtt(headers, username, password) {
   const bad = await fetch(`http://127.0.0.1:${HTTP}/api/dashboards/..%2Fevil`, { method: 'PUT', body: '{}' });
   ok(!bad.ok, 'rejects path traversal in dashboard id');
 
-  const get = (p, headers = {}) => fetch(`http://127.0.0.1:${HTTP}${p}`, { headers });
+  const get = (p, headers = {}) => fetch(`http://127.0.0.1:${HTTP}${p}`, { headers, redirect: 'manual' });
   // ---- RIOT controller discovery ----
   const info = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'riot-info-s31-opt.json'), 'utf8'));
   info.clientId = 'RiotP4-1C2904FFAB12';
@@ -278,7 +310,9 @@ function wsMqtt(headers, username, password) {
   ok(add.status === 0, 'add-user CLI');
   await sleep(4500); // config.json is re-read live
   const basic = (u, p) => ({ ...CF, authorization: 'Basic ' + Buffer.from(`${u}:${p}`).toString('base64') });
-  ok((await get('/', CF)).status === 401, 'internet access without login → 401');
+  const noLogin = await get('/', CF);
+  ok(noLogin.status === 302 && /^\/login/.test(noLogin.headers.get('location')), 'internet access without login → login page');
+  ok((await get('/api/dashboards', CF)).status === 401, 'internet API without login → 401');
   ok((await get('/', basic('alice', 'wrong'))).status === 401, 'wrong password → 401');
   ok((await get('/', basic('alice', 'correct-horse'))).status === 200, 'correct login → 200');
   const sess = await (await get('/api/session', basic('alice', 'correct-horse'))).json();
@@ -289,6 +323,87 @@ function wsMqtt(headers, username, password) {
   ok((await wsMqtt(CF, 'alice', 'correct-horse')) === 0, 'internet MQTT with user login accepted');
   ok((await wsMqtt(CF, 'alice', sess.password)) === 0, 'internet MQTT with browser session login accepted');
   ok((await wsMqtt(CF, 'mallory', sess.password)) === 5, 'session login is tied to its user');
+
+  // ---- customers: each sees only its own wells, over HTTP and MQTT, view only ----
+  // raw requests: fetch can't set Host, and the customer is chosen by Host
+  const rq = (method, p, headers = {}, body) => new Promise((resolve) => {
+    const r = http.request({ host: '127.0.0.1', port: HTTP, path: p, method, headers }, (res) => { let t = ''; res.on('data', (d) => { t += d; }); res.on('end', () => {
+      let j = null; try { j = JSON.parse(t); } catch { /* not json */ }
+      resolve({ status: res.statusCode, headers: { get: (k) => { const v = res.headers[k.toLowerCase()]; return Array.isArray(v) ? v.join(', ') : v || null; } }, json: async () => j }); }); });
+    r.on('error', () => resolve({ status: -1, headers: { get: () => null }, json: async () => null }));
+    if (body !== undefined) r.write(typeof body === 'string' ? body : JSON.stringify(body));
+    r.end();
+  });
+  const postC = (p, body, headers = {}) => rq('POST', p, headers, body);
+  const getC = (p, headers = {}) => rq('GET', p, headers);
+  await postC('/api/customers', { name: 'Acme Energy', subdomain: 'acme' });
+  await postC('/api/customers', { name: 'Beta Oil', subdomain: 'beta' });
+  await postC('/api/customers/acme-energy/users', { username: 'joe', password: 'joe-pass-1' });
+  await postC('/api/customers/beta-oil/users', { username: 'bea', password: 'bea-pass-1' });
+  await fetch(`http://127.0.0.1:${HTTP}/api/riots/AB13`, { method: 'PUT', body: JSON.stringify({ customer: 'acme-energy' }) });
+  await fetch(`http://127.0.0.1:${HTTP}/api/riots/AB15`, { method: 'PUT', body: JSON.stringify({ customer: 'beta-oil' }) });
+  const ACME = { ...CF, host: 'acme.example.com' }, BETA = { ...CF, host: 'beta.example.com' };
+  ok((await postC('/api/login', { username: 'joe', password: 'joe-pass-1' }, { ...CF, host: 'beta.example.com' })).status === 401, "a customer login can't sign in on another customer's address");
+  ok((await postC('/api/login', { username: 'joe', password: 'joe-pass-1' }, { ...CF, host: 'example.com' })).status === 401, "a customer login can't sign in on the admin address");
+  const lj = await postC('/api/login', { username: 'joe', password: 'joe-pass-1' }, ACME);
+  const jc = { ...ACME, cookie: (lj.headers.get('set-cookie') || '').split(';')[0] };
+  const jd = (await (await getC('/api/dashboards', jc)).json()) || [];
+  ok(lj.status === 200 && jd.some((d) => d.id === 'riot-ab13') && jd.some((d) => d.id === 'wells-acme-energy') && !jd.some((d) => d.id === 'riot-ab15' || d.id === 'riots' || d.id === 'wells-beta-oil'),
+    'customer sees its own well page and overview, not other customers or the admin overview ' + JSON.stringify(jd.map((d) => d.id)));
+  ok((await getC('/api/dashboards/riot-ab15', jc)).status === 404 && (await getC('/api/history?topic=' + encodeURIComponent('riot/AB15/opt7/1'), jc)).status === 403
+    && (await getC('/api/cycles/AB15', jc)).status === 404 && (await getC('/api/cycles/AB13', jc)).status === 200, "other customers' pages, history and cycles are refused; own cycles allowed");
+  const tops = await (await getC('/api/topics', jc)).json();
+  ok(tops.length > 0 && tops.every((t) => t.topic.startsWith('riot/AB13/')), 'topic list holds only its own controller');
+  ok((await getC('/api/riots', jc)).status === 403 && (await getC('/api/customers', jc)).status === 403 && (await getC('/api/update/check', jc)).status === 403 && (await getC('/api/clients', jc)).status === 403
+    && (await postC('/api/riots/AB13/opt/set', { run: 1, values: { 'SPT1.11': 9 } }, jc)).status === 403, 'admin APIs and setting changes refused for a customer');
+  const ex = await getC('/explorer', jc);
+  ok(ex.status === 302 && ex.headers.get('location') === '/', 'admin pages redirect a customer to the dashboard');
+  const pg = await (await getC('/api/dashboards/riot-ab13', jc)).json();
+  pg.widgets.push({ id: 'joe1', type: 'label', x: 0, y: 0, w: 100, h: 30, props: { text: 'mine' } }); pg.settings.generated = { controller: 'AB15' }; pg.settings.customer = 'beta-oil';
+  await rq('PUT', '/api/dashboards/riot-ab13', jc, pg);
+  const pg2 = await (await getC('/api/dashboards/riot-ab13')).json();
+  ok(pg2.widgets.some((w) => w.id === 'joe1') && (pg2.settings.generated || {}).controller !== 'AB15' && !pg2.settings.customer, 'customer can edit its page but not reassign it');
+  const js = await (await getC('/api/session', jc)).json();
+  ok(js.role === 'customer' && js.customer.name === 'Acme Energy', 'session says who and which customer');
+  const wj = await wsMqttSub(ACME, 'joe', js.password, ['#']);
+  await sleep(400);
+  wj.publish('riot/AB13/opt/set', '{"SPT0.6":0}');
+  a.s.write(C.encodePublish({ topic: 'riot/AB15/status/online', payload: 'true' }));
+  a.s.write(C.encodePublish({ topic: 'riot/AB13/status/online', payload: 'true' }));
+  await sleep(400);
+  ok(wj.connack === 0 && wj.msgs.length > 0 && wj.msgs.every((t) => t.startsWith('riot/AB13/')), `MQTT subscribe '#' delivers only its own controller (${wj.msgs.length} messages, none from others)`);
+  ok(!wj.msgs.includes('riot/AB13/opt/set'), 'customer MQTT publishes are dropped (view only)');
+  const lb = await postC('/api/login', { username: 'bea', password: 'bea-pass-1' }, BETA);
+  const bc = { ...BETA, cookie: (lb.headers.get('set-cookie') || '').split(';')[0] };
+  ok((await getC('/api/dashboards/riot-ab13', bc)).status === 404 && (await getC('/api/dashboards', { ...ACME, cookie: bc.cookie })).status !== 200, "Beta can't open Acme's page, and its cookie doesn't work on Acme's address");
+  // review findings: a will can't bypass view-only; client ids can't be taken over; malformed headers don't crash it
+  const willConn = (clientId, will) => new Promise((resolve) => {
+    const r = http.request({ host: '127.0.0.1', port: HTTP, path: '/mqtt', headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': crypto.randomBytes(16).toString('base64'), 'Sec-WebSocket-Protocol': 'mqtt', ...ACME } });
+    r.on('upgrade', (res, sock) => {
+      const pkt = C.encodeConnect({ clientId, username: 'joe', password: js.password, will, keepalive: 2 });
+      const mask = crypto.randomBytes(4), d = Buffer.from(pkt); for (let i = 0; i < d.length; i++) d[i] ^= mask[i & 3];
+      sock.write(Buffer.concat([d.length < 126 ? Buffer.from([0x82, 0x80 | d.length]) : Buffer.from([0x82, 0x80 | 126, d.length >> 8, d.length & 255]), mask, d]));
+      sock.on('data', (x) => { const p = x.subarray(2); if (p[0] >> 4 === C.TYPES.CONNACK) { resolve(p[3]); sock.destroy(); } });
+      setTimeout(() => resolve(-1), 1500);
+    });
+    r.end();
+  });
+  ok((await willConn('joe-w', { topic: 'riot/AB15/opt/set', payload: '{"SPT0.6":0}', retain: true })) === 5 && !(await (await get('/api/topics')).json()).some((t) => t.topic === 'riot/AB15/opt/set'),
+    "a customer's last will aimed at another controller is refused, nothing published");
+  ok((await willConn('a', undefined)) === 2 && !a.s.destroyed, "a customer can't take over another client's id");
+  const crash = await rq('POST', '/api/logout', { ...jc, origin: 'null' }, '{}');
+  ok(crash.status === 403 && (await get('/healthz')).status === 200, "a malformed Origin header is refused, the server keeps running");
+  ok((await rq('GET', '/', { host: 'evil.example.net' })).status === 421 && (await rq('GET', '/', { host: 'riotbox' })).status === 200, 'a foreign host name from the network is refused (DNS rebinding); plain machine names work');
+  const tokenBefore = js.password;
+  await postC('/api/customers/acme-energy/users', { username: 'joe', password: 'joe-pass-2' });   // password reset
+  ok((await getC('/api/dashboards', jc)).status === 401, 'resetting the password signs the old session out');
+  ok((await wsMqtt(ACME, 'joe', tokenBefore)) === 5, 'and its MQTT session login stops working');
+  wj.close();
+  // guessing passwords is slowed down on every way in (shared per address and per name)
+  const G = { 'cf-connecting-ip': '198.51.100.77', host: 'acme.example.com' };
+  for (let i = 0; i < 5; i++) await postC('/api/login', { username: 'bea', password: 'guess' + i }, G);
+  const blockedLogin = await postC('/api/login', { username: 'bea', password: 'bea-pass-1' }, { ...G, host: 'beta.example.com' });
+  ok(blockedLogin.status === 429 && (await wsMqtt({ 'cf-connecting-ip': '198.51.100.77' }, 'bea', 'bea-pass-1')) === 5, 'after 5 wrong passwords the right one is refused for a while, on the login page and over MQTT');
 
   srv.kill('SIGTERM');
   for (const x of [a, b, c]) x.s.destroy();

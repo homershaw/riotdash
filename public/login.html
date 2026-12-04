@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111827">
+  <title>Sign in · riotdash</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/login.css">
+</head>
+<body class="login-page">
+  <main class="login">
+    <div class="login-brand"><img src="/favicon.svg" alt=""> <span>riotdash</span></div>
+    <h1 id="who">Sign in</h1>
+    <form id="form" autocomplete="on">
+      <label>User name<input id="user" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
+      <label>Password<input id="pass" name="password" type="password" autocomplete="current-password" required></label>
+      <div id="msg" class="login-msg" role="alert"></div>
+      <button class="btn primary" type="submit" id="go">Sign in</button>
+    </form>
+  </main>
+  <script src="/js/login.js"></script>
+</body>
+</html>

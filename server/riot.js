@@ -49,6 +49,7 @@ class Riots {
   saveProfiles() { atomicWrite(this.profilesFile, JSON.stringify(this.profiles, null, 2)); }
 
   device(id) { return this.db.devices[id]; }
+  devices() { return Object.values(this.db.devices); }
   ensure(id) {
     let d = this.db.devices[id];
     if (!d) {
@@ -263,16 +264,18 @@ class Riots {
       product: d.info?.product, firmware: d.info?.firmware, ip: d.info?.ip, site: d.info?.site, clientId: d.info?.clientId,
       io: d.info?.io, telemetry: d.info?.telemetry, tagCount: (d.info?.tags || []).length,
       tags: (d.info?.tags || []).map((t) => ({ name: t.name, label: t.label, units: t.units, type: t.type, source: t.source, writable: !!t.writable, telemetry: !!t.telemetry, range: t.range || null })),
-      labels: d.labels || {}, opt: d.opt ? { program: d.opt.program, points: Object.keys(d.opt.points).length } : null,
+      customer: d.customer || null, labels: d.labels || {}, opt: d.opt ? { program: d.opt.program, points: Object.keys(d.opt.points).length } : null,
       opt7: d.opt7 ? Object.keys(d.opt7).map(Number) : [],
     }));
   }
 
-  approve(id, name) {
+  // customer: the customer id this controller belongs to ('' or null = yours only, no customer sees it)
+  approve(id, name, customer) {
     const d = this.device(id);
     if (!d) throw new Error('unknown controller');
     if (!d.info) throw new Error('no description received from this controller yet');
     d.state = 'approved'; d.name = String(name || d.name || d.suggestedName || id).slice(0, 80); d.approvedAt = Date.now();
+    if (customer !== undefined) this.setCustomerOf(d, customer);
     delete d.conflict;
     this.dirty = true; this.flush();
     this.buildPage(id);
@@ -295,9 +298,16 @@ class Riots {
     this.buildOverview();
   }
 
-  update(id, { name, labels }) {
+  setCustomerOf(d, customer) {
+    customer = customer ? String(customer) : null;
+    if (customer && this.customerName && !this.customerName(customer)) throw new Error('unknown customer');
+    if (customer) d.customer = customer; else delete d.customer;
+  }
+
+  update(id, { name, labels, customer }) {
     const d = this.device(id); if (!d) throw new Error('unknown controller');
     if (name !== undefined) d.name = String(name).slice(0, 80);
+    if (customer !== undefined) this.setCustomerOf(d, customer);
     if (labels && typeof labels === 'object') d.labels = cleanLabels(labels);
     this.dirty = true; this.flush();
     if (d.state === 'approved') this.buildOverview();
@@ -344,6 +354,12 @@ class Riots {
     const esc = (s) => JSON.stringify(String(s)).slice(1, -1);
     const json = JSON.stringify(tpl.page).split('{id}').join(esc(d.id)).split('"{page}"').join(JSON.stringify(pages.pageId(d.id))).split('"{name}"').join(JSON.stringify(d.name || d.id));
     const t = JSON.parse(json);
+    // every optimizer well page carries the Advisor, also when the template was saved without it
+    if (pages.optRuns(d).length && !t.widgets.some((w) => w.type === 'advisor')) {
+      const bottom = t.widgets.reduce((m, w) => Math.max(m, (w.y || 0) + (w.h || 0)), 0);
+      t.widgets.push({ id: 'adv1', x: 20, y: bottom + 20, ...pages.advisorWidget(d.id, Math.max(600, (t.settings.width || 1400) - 40)) });
+      t.settings.height = Math.max(t.settings.height || 0, bottom + 600);
+    }
     return { name: d.name || d.id, settings: { ...t.settings, generated: { by: 'riot', controller: d.id, model: d.model, template: tpl.from, at: Date.now() } }, widgets: t.widgets };
   }
 
@@ -368,6 +384,11 @@ class Riots {
     const approved = Object.values(this.db.devices).filter((d) => d.state === 'approved').sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
     const dash = pages.overviewPage(approved, { prefix: this.prefix, labelFor: (d, t) => this.labelFor(d, t) });
     this.store.saveDashboard(pages.OVERVIEW_ID, dash);
+    // one overview per customer, listing only that customer's wells
+    for (const cid of new Set([...approved.map((d) => d.customer).filter(Boolean), ...(this.customerIds ? this.customerIds() : [])])) {
+      const mine = approved.filter((d) => d.customer === cid);
+      this.store.saveDashboard(pages.customerOverviewId(cid), pages.overviewPage(mine, { prefix: this.prefix, labelFor: (d, t) => this.labelFor(d, t), title: (this.customerName && this.customerName(cid)) || cid, customer: cid }));
+    }
   }
 
   pendingCount() { return Object.values(this.db.devices).filter((d) => d.state === 'pending' && d.info).length; }

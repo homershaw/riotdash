@@ -6,6 +6,9 @@ const crypto = require('crypto');
 const { EventEmitter } = require('events');
 const C = require('./codec');
 const { TYPES } = C;
+const throttle = require('./throttle');
+// checked for unknown user names too, so the time taken doesn't reveal which names exist
+const DUMMY_HASH = `scrypt$${'0'.repeat(32)}$${'0'.repeat(64)}`;
 
 function verifyPassword(user, password) {
   if (user.passwordHash) {
@@ -31,6 +34,7 @@ class Session {
     this.transport = transport;
     this.remote = remote;
     this.viaInternet = !!opts.viaInternet; // arrived through Cloudflare
+    this.requireAuth = !!opts.requireAuth; // e.g. a customer's subdomain: always log in
     this.parser = new C.Parser();
     this.connected = false;
     this.subs = new Map(); // filter -> qos
@@ -110,16 +114,24 @@ class Session {
 
     const cfg = this.broker.config;
     const auth = cfg.auth || {};
-    const needAuth = auth.enabled || (this.viaInternet && cfg.remote?.requireLogin !== false);
+    // a customer's subdomain always needs a login (requireAuth from the upgrade), whatever remote.requireLogin says
+    const needAuth = auth.enabled || (this.viaInternet && (cfg.remote?.requireLogin !== false || this.requireAuth));
     if (needAuth) {
       let ok = false;
+      const ip = String(this.remote || '').replace(/:\d+$/, '');
+      if (throttle.blocked(ip, username)) {
+        this.send(C.packet(TYPES.CONNACK, 0, Buffer.from([0, 5])));
+        return this.kill();
+      }
       if (password && password.startsWith('session:')) {
         const t = this.broker.sessionTokens.get(password.slice(8));
         ok = !!t && t.exp > Date.now() && t.username === username;
+        if (ok) this.tokenSid = t.sid;
       } else {
         const user = (auth.users || []).find((u) => u.username === username);
-        ok = !!user && verifyPassword(user, password);
+        ok = verifyPassword(user || { passwordHash: DUMMY_HASH }, password) && !!user;
       }
+      if (ok) throttle.success(ip, username); else throttle.fail(ip, username);
       if (!ok) {
         this.broker.log(`auth failed for "${username || ''}" from ${this.remote}${this.viaInternet ? ' (internet)' : ''}`);
         this.send(C.packet(TYPES.CONNACK, 0, Buffer.from([0, 5])));
@@ -131,6 +143,15 @@ class Session {
     this.clientId = clientId;
     this.username = username;
     this.verified = needAuth;   // the username was checked (MQTT auth on, or a login through Cloudflare)
+    // Who this is (server/tenants.js): a customer login only receives its own controllers' topics and can't publish.
+    this.principal = this.broker.principalFor ? this.broker.principalFor(needAuth ? username : null, { local: !this.viaInternet || !needAuth }) : null;
+    if (this.principal && !this.principal.role) { this.send(C.packet(TYPES.CONNACK, 0, Buffer.from([0, 5]))); return this.kill(); }
+    // a last will is a publish like any other: it must pass the same check, or it could bypass view-only and ACLs
+    if (this.will && !this.broker.canPublish(this, this.will.topic)) {
+      this.broker.log(`will refused for ${clientId} (${username || 'anonymous'}): ${this.will.topic}`);
+      this.send(C.packet(TYPES.CONNACK, 0, Buffer.from([0, 5])));
+      return this.kill();
+    }
     this.connected = true;
     this.connectedAt = Date.now();
     this.msgsIn = 0;
@@ -138,7 +159,14 @@ class Session {
     // Take over existing session with same id
     const old = this.broker.sessions.get(clientId);
     let sessionPresent = false;
+    // Only the same login may take over a client id (otherwise anyone could knock a controller or another user off)
+    if (old && old !== this && (old.username || null) !== (this.username || null)) {
+      this.broker.log(`client id ${clientId} is in use by another login; refused (${username || 'anonymous'} from ${this.remote})`);
+      this.send(C.packet(TYPES.CONNACK, 0, Buffer.from([0, 2])));
+      return this.kill();
+    }
     if (old && old !== this) { old.will = null; old.replaced = true; old.kill(); }
+    if (!this.clean && this.broker.persistentSubs.has(clientId) && (this.broker.persistentOwner.get(clientId) || null) !== (this.username || null)) this.broker.persistentSubs.delete(clientId);
     if (!this.clean && this.broker.persistentSubs.has(clientId)) {
       this.subs = new Map(this.broker.persistentSubs.get(clientId));
       sessionPresent = true;
@@ -185,12 +213,12 @@ class Session {
       codes.push(granted);
       added.push(filter);
     }
-    if (!this.clean) this.broker.persistentSubs.set(this.clientId, new Map(this.subs));
+    if (!this.clean) { this.broker.persistentSubs.set(this.clientId, new Map(this.subs)); this.broker.persistentOwner.set(this.clientId, this.username || null); }
     this.send(C.packet(TYPES.SUBACK, 0, Buffer.concat([C.u16(id), Buffer.from(codes)])));
     // Deliver retained messages
     for (const filter of added) {
       for (const [topic, msg] of this.broker.retained) {
-        if (C.topicMatches(filter, topic)) this.deliver(topic, msg.payload, Math.min(msg.qos, this.subs.get(filter)), true);
+        if (C.topicMatches(filter, topic) && this.mayRead(topic)) this.deliver(topic, msg.payload, Math.min(msg.qos, this.subs.get(filter)), true);
       }
     }
   }
@@ -202,6 +230,8 @@ class Session {
     if (!this.clean) this.broker.persistentSubs.set(this.clientId, new Map(this.subs));
     this.send(C.packet(TYPES.UNSUBACK, 0, C.u16(id)));
   }
+
+  mayRead(topic) { return !this.principal || this.principal.role === 'admin' || (this.broker.canRead ? this.broker.canRead(this.principal, topic) : false); }
 
   deliver(topic, payload, qos, retain) {
     let id;
@@ -216,7 +246,7 @@ class Session {
     clearInterval(this.kaTimer);
     if (!this.connected) return;
     if (this.broker.sessions.get(this.clientId) === this) this.broker.sessions.delete(this.clientId);
-    if (this.will) {
+    if (this.will && this.broker.canPublish(this, this.will.topic)) {
       const w = this.will;
       this.will = null;
       this.broker.publish(w.topic, w.payload, { qos: w.qos, retain: w.retain, from: this.clientId });
@@ -232,6 +262,7 @@ class Broker extends EventEmitter {
     this.config = config;
     this.sessions = new Map();
     this.persistentSubs = new Map();
+    this.persistentOwner = new Map(); // client id -> username whose subscriptions are kept
     this.retained = new Map(); // topic -> {payload, qos, ts}
     this.sessionTokens = new Map(); // token -> {username, exp} for logged-in browsers
     this.stats = { messagesIn: 0, started: Date.now() };
@@ -242,6 +273,7 @@ class Broker extends EventEmitter {
 
   // Optional per-user ACL: config.auth.users[].publish = ["filter", ...]
   canPublish(session, topic) {
+    if (session.principal && session.principal.role === 'customer') return false;   // customers are view only
     const auth = this.config.auth || {};
     // RIOT optimizer writes go through riotdash (logged, login checked). Other clients may publish them only
     // when their publish ACL names the topic explicitly.
@@ -259,12 +291,34 @@ class Broker extends EventEmitter {
   attach(conn, transport, remote, opts) { return new Session(this, conn, transport, remote, opts); }
 
   // Short-lived MQTT credential for a browser that already logged in over HTTPS.
-  issueToken(username, ttlMs = 7 * 24 * 3600e3) {
+  // sid: the browser login it belongs to, so signing out revokes it.
+  issueToken(username, ttlMs = 7 * 24 * 3600e3, sid = null) {
     const now = Date.now();
     for (const [k, v] of this.sessionTokens) if (v.exp < now) this.sessionTokens.delete(k);
     const token = crypto.randomBytes(24).toString('hex');
-    this.sessionTokens.set(token, { username, exp: now + ttlMs });
+    this.sessionTokens.set(token, { username, exp: now + ttlMs, sid });
     return token;
+  }
+
+  // A login was removed or its password reset: its MQTT logins stop working and its connections close.
+  revokeUser(username) {
+    for (const [k, v] of this.sessionTokens) if (v.username === username) this.sessionTokens.delete(k);
+    for (const s of [...this.sessions.values()]) if (s.username === username && s.verified) s.kill();
+  }
+  // Signed out: the MQTT logins handed to that browser session stop working.
+  revokeSid(sid) {
+    if (!sid) return;
+    for (const [k, v] of this.sessionTokens) if (v.sid === sid) this.sessionTokens.delete(k);
+    for (const s of [...this.sessions.values()]) if (s.tokenSid === sid) s.kill();
+  }
+  // After users change: close connections whose login is gone or now has different access.
+  recheckPrincipals() {
+    if (!this.principalFor) return;
+    for (const s of [...this.sessions.values()]) {
+      if (!s.verified || !s.principal) continue;
+      const p = this.principalFor(s.username, { local: !s.viaInternet });
+      if (!p.role || p.role !== s.principal.role || p.customer !== s.principal.customer) s.kill();
+    }
   }
 
   publish(topic, payload, { qos = 0, retain = false, from = '$internal' } = {}) {
@@ -278,7 +332,7 @@ class Broker extends EventEmitter {
     for (const s of this.sessions.values()) {
       let best = -1;
       for (const [f, q] of s.subs) if (q > best && C.topicMatches(f, topic)) best = q;
-      if (best >= 0) s.deliver(topic, payload, Math.min(qos, best), false);
+      if (best >= 0 && s.mayRead(topic)) s.deliver(topic, payload, Math.min(qos, best), false);
     }
     this.emit('message', { topic, payload, qos, retain, from, ts: Date.now() });
   }

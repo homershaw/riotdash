@@ -12,12 +12,17 @@ const ago = (t) => { if (!t) return '—'; const s = Math.round((Date.now() - t)
 function toast(msg, kind = '') { const t = h('div', { class: 'toast ' + kind }, msg); $('#toasts').append(t); setTimeout(() => t.classList.add('out'), 2600); setTimeout(() => t.remove(), 3000); }
 try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('mqttdash.theme') || '"dark"'); } catch { /* default */ }
 
-let data = { devices: [], profiles: {}, prefix: 'riot' }, values = new Map();
+let data = { devices: [], profiles: {}, prefix: 'riot' }, values = new Map(), custs = { customers: [], domain: '' };
+const custName = (id) => (custs.customers.find((c) => c.id === id) || {}).name;
+// a customer picker; "" = yours only (no customer sees it)
+const custSelect = (value, onchange) => h('select', { class: 'cust-sel', onchange: onchange ? (e) => onchange(e.target.value) : null, 'aria-label': 'Customer' },
+  h('option', { value: '' }, '— yours only —'), ...custs.customers.map((c) => h('option', { value: c.id, selected: c.id === value }, c.name)));
 const dot = (online) => h('i', { class: 'dot ' + (online === true ? 'on' : online === false ? 'off' : ''), title: online === true ? 'online' : online === false ? 'offline' : 'unknown' });
 
 async function load() {
   try {
     data = await api('/api/riots');
+    custs = await api('/api/customers');
     const topics = await api('/api/topics');
     values = new Map(topics.filter((t) => t.topic.startsWith(data.prefix + '/')).map((t) => [t.topic, t.payload]));
   } catch (e) { toast('Could not load: ' + e.message, 'error'); return; }
@@ -37,6 +42,7 @@ function render() {
   $('#approved').replaceChildren(...(approved.length ? approved.map((d) => h('tr', {},
     h('td', {}, h('b', {}, d.name)),
     h('td', { class: 'mono' }, d.id),
+    h('td', {}, custSelect(d.customer, (v) => setCustomer(d, v))),
     h('td', {}, d.model || '—'),
     h('td', {}, dot(d.online), ' ', d.online === true ? 'Online' : d.online === false ? 'Offline' : '—'),
     h('td', {}, ago(d.lastData)),
@@ -46,7 +52,7 @@ function render() {
       h('button', { class: 'btn', type: 'button', onclick: () => editLabels(d) }, 'Labels'), ' ',
       h('button', { class: 'btn', type: 'button', onclick: () => rebuild(d) }, 'Rebuild page'), ' ',
       d.model ? h('button', { class: 'btn', type: 'button', title: `Use this page's layout for every ${d.model}`, onclick: () => useTemplate(d) }, data.profiles[d.model]?.template?.from === d.id ? 'Update template' : 'Use as template') : null, ' ',
-      h('button', { class: 'btn danger', type: 'button', onclick: () => remove(d) }, 'Remove')))) : [h('tr', {}, h('td', { colspan: 6, class: 'empty' }, 'No approved controllers yet.'))]));
+      h('button', { class: 'btn danger', type: 'button', onclick: () => remove(d) }, 'Remove')))) : [h('tr', {}, h('td', { colspan: 7, class: 'empty' }, 'No approved controllers yet.'))]));
 
   // Profiles (one per model seen)
   const models = [...new Set(data.devices.filter((d) => d.model && d.tags.length).map((d) => d.model))];
@@ -59,6 +65,10 @@ function render() {
       h('button', { class: 'btn primary', type: 'button', onclick: () => editProfile(m) }, 'Edit names'));
   }) : [h('div', { class: 'empty' }, 'Profiles appear once a controller has sent its description.')]));
 
+  // Customers
+  const keepC = document.activeElement && document.activeElement.closest('#customers');
+  if (!keepC) $('#customers').replaceChildren(...(custs.customers.length ? custs.customers.map(customerCard) : [h('div', { class: 'empty' }, 'No customers yet. Everything is yours only.')]));
+
   $('#rejectedSec').hidden = !rejected.length;
   $('#rejected').replaceChildren(...rejected.map((d) => h('div', { class: 'rcard' },
     h('div', { class: 'rc-head' }, dot(d.online), h('h3', {}, `${d.name} (${d.id})`)),
@@ -67,8 +77,52 @@ function render() {
       h('button', { class: 'btn danger', type: 'button', onclick: () => remove(d) }, 'Forget')))));
 }
 
+function customerCard(c) {
+  const user = h('input', { type: 'text', placeholder: 'user name', autocomplete: 'off' });
+  const pass = h('input', { type: 'password', placeholder: 'password (8+ characters)', autocomplete: 'new-password' });
+  return h('div', { class: 'cust' },
+    h('div', { class: 'cust-head' }, h('b', {}, c.name),
+      c.url ? h('a', { href: c.url, target: '_blank', rel: 'noopener' }, c.url.replace(/^https:\/\//, '')) : h('span', { class: 'muted' }, c.subdomain ? `${c.subdomain}.<set customers.domain in config.json>` : 'no subdomain'),
+      h('span', { class: 'muted' }, `${c.controllers.length} controller${c.controllers.length === 1 ? '' : 's'}`),
+      h('a', { class: 'btn', href: '/#/d/wells-' + c.id }, 'Their overview'),
+      h('button', { class: 'btn', type: 'button', onclick: () => editCustomer(c) }, 'Edit'),
+      h('button', { class: 'btn danger', type: 'button', onclick: () => removeCustomer(c) }, 'Remove')),
+    h('div', { class: 'cust-users' }, h('span', { class: 'muted' }, 'Logins:'),
+      ...(c.users.length ? c.users.map((u) => h('span', { class: 'chip' }, u, h('button', { type: 'button', title: 'Remove this login', onclick: () => removeLogin(c, u) }, '✕'))) : [h('span', { class: 'muted' }, 'none yet')])),
+    h('div', { class: 'cust-add' }, user, pass, h('button', { class: 'btn', type: 'button', onclick: () => addLogin(c, user, pass) }, 'Add login / reset password')));
+}
+async function addLogin(c, user, pass) {
+  try {
+    const r = await api(`/api/customers/${encodeURIComponent(c.id)}/users`, { method: 'POST', body: { username: user.value.trim(), password: pass.value } });
+    toast(r.result === 'updated' ? `Password changed for ${user.value.trim()}` : `Login ${user.value.trim()} added for ${c.name}`);
+    user.value = ''; pass.value = ''; load();
+  } catch (e) { toast(e.message, 'error'); }
+}
+async function removeLogin(c, u) {
+  if (!confirm(`Remove the login "${u}" from ${c.name}? They are signed out at once.`)) return;
+  try { await api(`/api/customers/${encodeURIComponent(c.id)}/users/${encodeURIComponent(u)}`, { method: 'DELETE' }); load(); } catch (e) { toast(e.message, 'error'); }
+}
+async function editCustomer(c) {
+  const name = prompt('Customer name', c.name); if (name === null) return;
+  const sub = prompt('Subdomain (the part before your domain)', c.subdomain || ''); if (sub === null) return;
+  try { await api(`/api/customers/${encodeURIComponent(c.id)}`, { method: 'PUT', body: { name, subdomain: sub } }); load(); } catch (e) { toast(e.message, 'error'); }
+}
+async function removeCustomer(c) {
+  if (!confirm(`Remove the customer ${c.name}? (Only possible once it has no controllers and no logins.)`)) return;
+  try { await api(`/api/customers/${encodeURIComponent(c.id)}`, { method: 'DELETE' }); load(); } catch (e) { toast(e.message, 'error'); }
+}
+async function setCustomer(d, v) {
+  const to = v ? custName(v) : 'yours only';
+  if (!confirm(`Move ${d.name} (${d.id}) to ${to}?${d.customer ? `\n\n${custName(d.customer)} will no longer see it.` : ''}`)) { render(); return; }
+  try { await api(`/api/riots/${encodeURIComponent(d.id)}`, { method: 'PUT', body: { customer: v || null } }); toast(`${d.name} → ${to}`); load(); } catch (e) { toast(e.message, 'error'); load(); }
+}
+$('#custAdd').addEventListener('click', async () => {
+  try { const c = await api('/api/customers', { method: 'POST', body: { name: $('#custName').value, subdomain: $('#custSub').value.trim() || undefined } }); $('#custName').value = ''; $('#custSub').value = ''; toast(`Customer ${c.name} added`); load(); } catch (e) { toast(e.message, 'error'); }
+});
+
 function pendingCard(d) {
   const nameIn = h('input', { type: 'text', value: d.name, placeholder: 'Name for this controller', 'aria-label': 'Name' });
+  const custIn = custSelect('');
   const io = d.io?.m31 ? `M31 ${d.io.m31.ai} AI · ${d.io.m31.ao} AO · ${d.io.m31.di} DI · ${d.io.m31.do} DO` : '—';
   const flows = (d.io?.flowRuns || []).length;
   const preview = d.tags.filter((t) => t.telemetry).slice(0, 6).map((t) => {
@@ -89,8 +143,8 @@ function pendingCard(d) {
       h('dt', {}, 'Tags'), h('dd', {}, `${d.tagCount} (${d.telemetry ? 'telemetry every ' + d.telemetry.intervalSec + ' s' : 'no telemetry'})`),
       h('dt', {}, 'First seen'), h('dd', {}, ago(d.firstSeen))),
     preview.length ? h('div', { class: 'preview' }, ...preview) : null,
-    h('div', { class: 'rc-actions' }, nameIn,
-      h('button', { class: 'btn primary', type: 'button', onclick: () => approve(d, nameIn.value) }, 'Approve'),
+    h('div', { class: 'rc-actions' }, nameIn, custIn,
+      h('button', { class: 'btn primary', type: 'button', onclick: () => approve(d, nameIn.value, custIn.value) }, 'Approve'),
       h('button', { class: 'btn danger', type: 'button', onclick: () => reject(d) }, 'Reject'),
       h('a', { class: 'btn', href: `/explorer#t=${encodeURIComponent(`${data.prefix}/${d.id}/info`)}` }, 'Inspect')));
 }
@@ -111,10 +165,10 @@ async function dropTemplate(m) {
   try { await api(`/api/riot-profiles/${encodeURIComponent(m)}/template`, { method: 'DELETE' }); toast('Template removed'); load(); } catch (e) { toast(e.message, 'error'); }
 }
 
-async function approve(d, name) {
+async function approve(d, name, customer) {
   try {
-    const r = await api(`/api/riots/${encodeURIComponent(d.id)}/approve`, { method: 'POST', body: { name: (name || '').trim() || d.name } });
-    toast(`${name || d.name} approved — page created`);
+    const r = await api(`/api/riots/${encodeURIComponent(d.id)}/approve`, { method: 'POST', body: { name: (name || '').trim() || d.name, customer: customer || null } });
+    toast(`${name || d.name} approved${customer ? ' for ' + custName(customer) : ''} — page created`);
     await load();
     if (confirm('Open its page now?')) location.href = '/#/d/' + r.dashboard;
   } catch (e) { toast('Approve failed: ' + e.message, 'error'); }

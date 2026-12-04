@@ -29,6 +29,7 @@ Restart after editing: press Ctrl+C and start it again, or `sudo systemctl resta
   "sysTopics": true,          // publish $SYS/broker/... statistics
   "updates": { "github": "homershaw/riotdash", "channel": "main" },   // see docs/updating.md
   "remote": { "requireLogin": true },  // anything arriving through Cloudflare must log in (see docs/cloudflare.md)
+  "customers": { "domain": "riotdash.com" },   // customers sign in at <subdomain>.<domain> (docs/customers.md)
   "riot": {                   // RIOT controllers (see docs/riots.md)
     "prefix": "riot",
     "allowWrites": true,      // false = never change controller settings from riotdash

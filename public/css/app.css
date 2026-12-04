@@ -399,3 +399,25 @@ dialog.opt-dlg { width: min(860px, 96vw); max-height: 92vh; }
 .opt-table:not(.opt-log) { table-layout: fixed; }
 .opt-table:not(.opt-log) th:nth-child(1) { width: 72px; } .opt-table:not(.opt-log) th:nth-child(3) { width: 20%; }
 .opt-table:not(.opt-log) th:nth-child(4) { width: 26%; } .opt-table:not(.opt-log) th:nth-child(5) { width: 64px; }
+
+/* customer logins: admin functions hidden (the server refuses them too) */
+body.role-customer .admin-only { display: none !important; }
+.cust-name { margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--border); font-weight: 600; color: var(--accent2); }
+/* Advisor widget */
+.adw { height: 100%; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 2px; }
+.adw-find { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; }
+.adw-card { border: 1px solid var(--border); border-left: 4px solid var(--muted); border-radius: 8px; padding: 8px 10px; background: var(--panel2); }
+.adw-card.warn { border-left-color: var(--warn); } .adw-card.alarm { border-left-color: var(--alarm); } .adw-card.info { border-left-color: var(--accent); }
+.adw-t { display: flex; gap: 8px; align-items: baseline; } .adw-t span { font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.adw-card.warn .adw-t span { color: var(--warn); } .adw-card.alarm .adw-t span { color: var(--alarm); }
+.adw-card p { margin: 4px 0 0; font-size: 12.5px; line-height: 1.4; } .adw-c em { color: var(--muted); font-style: normal; }
+.adw-ok { grid-column: 1 / -1; border: 1px solid var(--border); border-left: 4px solid var(--ok); border-radius: 8px; padding: 8px 10px; font-size: 13px; background: var(--panel2); }
+.adw-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
+.adw-k { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; background: var(--panel2); }
+.adw-k > span { font-size: 12px; color: var(--muted); } .adw-k b { font-size: 22px; font-variant-numeric: tabular-nums; } .adw-k small { color: var(--muted); font-size: 12px; font-weight: 400; }
+.adw-bars { display: flex; align-items: flex-end; gap: 2px; height: 34px; } .adw-bars i { flex: 1; border-radius: 2px 2px 0 0; min-width: 2px; }
+.adw-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11.5px; color: var(--muted); } .adw-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
+.adw-tbl { width: 100%; border-collapse: collapse; font-size: 12px; } .adw-tbl th { text-align: left; color: var(--muted); font-weight: 500; padding: 3px 6px; }
+.adw-tbl td { padding: 3px 6px; border-top: 1px solid var(--border); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.adw-tbl td.warn { color: var(--warn); } .adw-tbl td.bad { color: var(--alarm); font-weight: 600; }
+.adw-foot { font-size: 11px; color: var(--muted); }

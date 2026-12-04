@@ -18,7 +18,7 @@ node server/index.js
 You should see:
 
 ```
-MQTT Dash UI       http://localhost:8080/
+riotdash UI       http://localhost:8080/
 MQTT over WS       ws://<host>:8080/mqtt
 MQTT broker (TCP)  mqtt://<host>:1883
 ```
